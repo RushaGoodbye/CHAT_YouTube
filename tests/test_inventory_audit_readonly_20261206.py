@@ -85,3 +85,23 @@ def test_sqlite_readonly_connection_does_not_change_database(tmp_path):
     before = db.read_bytes()
     assert read_cached_videos(db, "live", 10)[0]["video_id"] == "926"
     assert db.read_bytes() == before
+
+
+def test_wrong_channel_cached_rows_fail_closed():
+    import pytest
+    with pytest.raises(ValueError, match="No cached videos belong"):
+        audit_cached_inventory(
+            [{"video_id": "other", "title": "Other", "channel_id": "OTHER"}],
+            lambda ids: [], expected_channel_id=CHANNEL,
+        )
+
+
+def test_unrequested_youtube_ids_are_quarantined():
+    def fetch(ids):
+        return [remote(ids[0], "Valid"), remote("unexpected", "Invalid extra")]
+    report = audit_cached_inventory(
+        [row("known", "Original")], fetch, expected_channel_id=CHANNEL,
+    )
+    assert report["unrequested_api_ids"] == ["unexpected"]
+    assert report["new_remote_ids"] == []
+    assert report["remote_count"] == 1
