@@ -87,7 +87,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--limit must be 1..500")
     from .youtube_api import YouTubeClient
     rows = read_cached_videos(args.db, args.profile, args.limit)
+    if not rows:
+        parser.error("No cached records for this profile; refusing an empty all-clear")
     client = YouTubeClient(profile=args.profile)
+    authenticated_channel = str(client.my_channel().get("id") or "")
+    if authenticated_channel != args.channel_id:
+        parser.error("OAuth profile does not own the expected channel")
     report = audit_cached_inventory(
         rows, client.video_details, expected_channel_id=args.channel_id
     )
