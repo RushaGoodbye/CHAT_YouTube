@@ -13,7 +13,7 @@ import argparse
 import json
 import sqlite3
 from pathlib import Path
-from urllib.parse import quote
+# pathlib.as_uri handles Windows drive letters and spaces correctly.
 
 from .service import plan_video_inventory_reconciliation
 
@@ -22,7 +22,7 @@ def read_cached_videos(db_path: Path, profile: str, limit: int) -> list[dict]:
     """Open the cache with SQLite mode=ro; refuse missing files."""
     if not db_path.is_file():
         raise FileNotFoundError(str(db_path))
-    uri = "file:" + quote(str(db_path.resolve()), safe="/:") + "?mode=ro"
+    uri = db_path.resolve().as_uri() + "?mode=ro"
     with sqlite3.connect(uri, uri=True) as conn:
         conn.row_factory = sqlite3.Row
         records = conn.execute(
