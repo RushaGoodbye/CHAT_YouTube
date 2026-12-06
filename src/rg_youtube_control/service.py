@@ -1310,3 +1310,54 @@ def manual_reply(
         action="Ручна відповідь",
         details=f"{comment_id}: {safe_reply}",
     )
+
+def plan_video_inventory_reconciliation(
+    cached_rows: list[dict[str, Any]],
+    remote_rows: list[dict[str, Any]],
+    *,
+    authoritative_absent_ids: set[str] | None = None,
+) -> dict[str, Any]:
+    """Read-only reconciliation by video ID; never infer deletion from partial scans.
+
+    A missing ID in a recent-uploads page is not evidence that the video was
+    deleted. Only explicitly verified absent IDs are flagged as confirmed
+    missing, and this function never writes to the DB or changes YouTube.
+    """
+    cached = {str(row.get("video_id") or ""): row for row in cached_rows
+              if str(row.get("video_id") or "")}
+    remote = {str(row.get("video_id") or ""): row for row in remote_rows
+              if str(row.get("video_id") or "")}
+    absent = set(authoritative_absent_ids or ())
+    renames: list[dict[str, str]] = []
+    privacy_changes: list[dict[str, str]] = []
+    for video_id in sorted(cached.keys() & remote.keys()):
+        old, new = cached[video_id], remote[video_id]
+        old_title = str(old.get("title") or "")
+        new_title = str(new.get("title") or "")
+        if old_title != new_title:
+            renames.append({
+                "video_id": video_id,
+                "old_title": old_title,
+                "new_title": new_title,
+            })
+        old_privacy = str(old.get("privacy_status") or "")
+        new_privacy = str(new.get("privacy_status") or "")
+        if old_privacy != new_privacy:
+            privacy_changes.append({
+                "video_id": video_id,
+                "old_privacy": old_privacy,
+                "new_privacy": new_privacy,
+            })
+    not_in_scan = sorted(cached.keys() - remote.keys())
+    return {
+        "mode": "read_only",
+        "cached_count": len(cached),
+        "remote_count": len(remote),
+        "renamed": renames,
+        "privacy_changed": privacy_changes,
+        "new_remote_ids": sorted(remote.keys() - cached.keys()),
+        "confirmed_absent_ids": sorted(set(not_in_scan) & absent),
+        "not_in_scan_unverified_ids": sorted(set(not_in_scan) - absent),
+        "database_changes": 0,
+        "youtube_changes": 0,
+    }
