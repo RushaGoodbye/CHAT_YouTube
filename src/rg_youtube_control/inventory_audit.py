@@ -45,14 +45,21 @@ def audit_cached_inventory(
     rows = [r for r in cached_rows
             if str(r.get("channel_id") or "") == expected_channel_id
             and str(r.get("video_id") or "")]
+    if not rows:
+        raise ValueError("No cached videos belong to the selected channel; refusing empty all-clear")
     ids = list(dict.fromkeys(str(row["video_id"]) for row in rows))
+    requested_ids = set(ids)
     remote = []
     for i in range(0, len(ids), batch_size):
         remote.extend(api_video_details(ids[i:i + batch_size]))
     other_channel_ids = []
+    unrequested_ids = []
     normalized = []
     for item in remote:
         video_id = str(item.get("id") or "")
+        if video_id not in requested_ids:
+            unrequested_ids.append(video_id)
+            continue
         snippet = item.get("snippet") or {}
         owner = str(snippet.get("channelId") or "")
         if owner != expected_channel_id:
@@ -71,6 +78,7 @@ def audit_cached_inventory(
         "inaccessible_or_absent_unverified_ids":
             report.pop("not_in_scan_unverified_ids"),
         "unexpected_channel_ids": sorted(other_channel_ids),
+        "unrequested_api_ids": sorted(unrequested_ids),
         "warning": "Missing from videos.list does not prove deletion. Review in YouTube Studio.",
     })
     return report
@@ -85,6 +93,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not 1 <= args.limit <= 500:
         parser.error("--limit must be 1..500")
+    from .config import PROFILE_TARGETS
+    if PROFILE_TARGETS.get(args.profile) != args.channel_id:
+        parser.error("Profile and channel ID mismatch")
     from .youtube_api import YouTubeClient
     rows = read_cached_videos(args.db, args.profile, args.limit)
     if not rows:
