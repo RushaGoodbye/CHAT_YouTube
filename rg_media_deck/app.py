@@ -649,9 +649,14 @@ class PlayerSurface(QWidget):
     def set_playback_rate(self, rate: float):
         if rate not in SPEED_PRESETS:
             raise ValueError('Непідтримувана швидкість відтворення')
-        self._playback_rate = float(rate)
+        rate = float(rate)
+        if self._playback_rate == rate:
+            return
+        self._playback_rate = rate
         if self.player is not None:
-            self.player.setPlaybackRate(self._playback_rate)
+            # Only adjust the existing decoder. No stop, play, seek,
+            # source reattachment, audio output recreation or black frame.
+            self.player.setPlaybackRate(rate)
 
     def set_position(self, value: int):
         self.frame_seek.sync_external_seek()
@@ -945,6 +950,12 @@ class MainWindow(QMainWindow):
         self._switch_timer.setSingleShot(True)
         self._switch_timer.setInterval(160)
         self._switch_timer.timeout.connect(self._flush_pending_switch)
+        # Changing speed must never wait for JSON serialization, file writes,
+        # backup rotation or NAS storage while a video is on air.
+        self._speed_save_timer = QTimer(self)
+        self._speed_save_timer.setSingleShot(True)
+        self._speed_save_timer.setInterval(700)
+        self._speed_save_timer.timeout.connect(self._save)
         self.setWindowTitle(f'RG MEDIA DECK {VERSION} | Пульт ефіру')
         self.resize(1460, 850)
         self.setMinimumSize(1050, 620)
@@ -2637,9 +2648,15 @@ class MainWindow(QMainWindow):
     def speed_changed(self, index: int):
         if index < 0:
             return
-        self.preview.set_playback_rate(self.speed_selector.itemData(index))
+        rate = self.speed_selector.itemData(index)
+        if rate is None:
+            return
+        # Apply the rate immediately; persist only after input settles.
+        # Previously _save() blocked the GUI thread with disk I/O on EVERY
+        # hotkey press, causing an avoidable hiccup during live playback.
+        self.preview.set_playback_rate(rate)
         self._refresh_speed_buttons()
-        self._save()
+        self._speed_save_timer.start()
 
     def _refresh_speed_buttons(self):
         index = self.speed_selector.currentIndex()
@@ -2748,6 +2765,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._clear_news_playlist()
+        self._speed_save_timer.stop()
         self._ui_heartbeat.stop()
         if self._ui_hang_watch is not None:
             self._ui_hang_watch.stop()
