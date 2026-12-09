@@ -142,6 +142,19 @@ class NewsTabInterfaceTests(unittest.TestCase):
             window.library_tabs.setCurrentIndex(1)
         self.assertEqual(window.search.text(), "post.jpg")
 
+    def test_speed_change_defers_settings_write_until_after_playback(self):
+        window = self._build()
+        index = window.speed_selector.findData(1.1)
+        self.assertGreaterEqual(index, 0)
+        with patch.object(window, '_save') as write:
+            window.speed_selector.setCurrentIndex(index)
+            self.assertEqual(window.preview._playback_rate, 1.1)
+            self.assertTrue(window._speed_save_timer.isActive())
+            write.assert_not_called()
+            window._speed_save_timer.stop()
+            window._save()
+            write.assert_called_once()
+
     def test_news_photo_pause_freezes_and_resumes_remaining_time(self):
         window = self._build()
         window._current_library_tab = 1
