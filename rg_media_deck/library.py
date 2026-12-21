@@ -72,16 +72,18 @@ class MediaItem:
 
 
 def media_name_sort_key(item: MediaItem) -> tuple:
-    """Natural filename sorting with leading numbers ordered numerically.
+    """Sort dotted leading numeric sequences by their integer components.
 
-    1 clip, 2 clip, 10 clip. Files without a leading number follow numbered
-    files, ordered alphabetically. Stable path resolves duplicate names.
+    1, 1.1, 1.2, 1.10, 2; leading zeros and trailing separators work.
+    The nonnumeric suffix breaks ties before the stable full path.
     """
     name = display_media_name(item.name)
-    match = re.match(r'^\s*(\d+)', name)
+    match = re.match(r'^\s*(\d+(?:\.\d+)*)', name)
     if match:
-        return (0, int(match.group(1)), name[match.end():].casefold(), item.path.casefold())
-    return (1, 0, name.casefold(), item.path.casefold())
+        parts = tuple(int(part) for part in match.group(1).split('.'))
+        suffix = name[match.end():].lstrip(' ._-').casefold()
+        return (0, parts, suffix, name.casefold(), item.path.casefold())
+    return (1, (), name.casefold(), name.casefold(), item.path.casefold())
 
 
 def display_media_name(name: str) -> str:
