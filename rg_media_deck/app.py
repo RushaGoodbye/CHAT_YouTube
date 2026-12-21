@@ -3037,6 +3037,20 @@ def main():
         # The dedicated broadcast window was removed; the main capture area owns audio.
         passed = passed and not hasattr(surface, 'preview')
         passed = passed and surface.audio is None  # shutdown released audio ownership
+        # Verify the bundled encoder actually runs in the FROZEN Windows EXE,
+        # not merely in the CI Python environment.
+        try:
+            from imageio_ffmpeg import get_ffmpeg_exe
+            ffmpeg_exe = get_ffmpeg_exe()
+            passed = passed and Path(ffmpeg_exe).is_file()
+            if passed:
+                passed = subprocess.run(
+                    [ffmpeg_exe, '-version'], stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, timeout=10,
+                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                ).returncode == 0
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            passed = False
         dialog.close()
         if passed:
             main_window = MainWindow()
