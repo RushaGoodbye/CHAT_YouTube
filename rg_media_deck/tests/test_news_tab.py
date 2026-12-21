@@ -148,12 +148,35 @@ class NewsTabInterfaceTests(unittest.TestCase):
         self.assertGreaterEqual(index, 0)
         with patch.object(window, '_save') as write:
             window.speed_selector.setCurrentIndex(index)
-            self.assertEqual(window.preview._playback_rate, 1.1)
+            self.assertTrue(window._speed_apply_timer.isActive())
             self.assertTrue(window._speed_save_timer.isActive())
+            write.assert_not_called()
+            window._speed_apply_timer.stop()
+            window._apply_pending_speed()
+            self.assertEqual(window.preview._playback_rate, 1.1)
             write.assert_not_called()
             window._speed_save_timer.stop()
             window._save()
             write.assert_called_once()
+
+    def test_rate_changing_hotkeys_coalesce_backend_updates(self):
+        window = self._build()
+        with patch.object(window.preview, 'set_playback_rate') as apply:
+            window.step_speed(1)
+            window.step_speed(1)
+            window.step_speed(1)
+            apply.assert_not_called()
+            self.assertEqual(window.speed_selector.currentData(), 1.3)
+            window._speed_apply_timer.stop()
+            window._apply_pending_speed()
+            apply.assert_called_once_with(1.3)
+
+    def test_pitch_compensation_setting_toggles_without_restart(self):
+        window = self._build()
+        with patch.object(window.preview, 'set_pitch_compensation') as setter:
+            window.pitch_comp_check.setChecked(False)
+            setter.assert_called_once_with(False)
+            self.assertFalse(window._pitch_compensation)
 
     def test_news_photo_pause_freezes_and_resumes_remaining_time(self):
         window = self._build()
