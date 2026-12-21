@@ -14,7 +14,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QImageReader, 
 from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
-    QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSlider, QMenu, QInputDialog,
+    QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSlider, QMenu, QInputDialog, QSpinBox,
     QSplitter, QStackedWidget, QTabBar, QTabWidget, QTableView, QVBoxLayout, QWidget,
     QHeaderView, QAbstractItemView, QSizePolicy, QStyle, QStyleOptionSlider,
 )
@@ -29,6 +29,7 @@ from media_intelligence import add_bookmark, clean_tags
 from media_search_index import IndexedMediaLibrary
 from news_library import combined_roots, in_tab, scoped_count
 from news_playlist import next_news_item
+from audio_autolevel import (prepare_audio, prepared_audio_path, normalize_gain, purge_cache)
 from thumbnails import ThumbnailThread
 from hover_preview import MediaHoverPopup
 from file_operations import trash_file, rename_file, move_file
@@ -434,6 +435,20 @@ class ScanThread(QThread):
             self.scanned.emit(items)
 
 
+class AudioPreparationThread(QThread):
+    prepared = Signal(str, str)
+
+    def __init__(self, source: str, gain_db: int, folder: Path):
+        super().__init__()
+        self.source, self.gain_db, self.folder = source, gain_db, folder
+
+    def run(self):
+        output = prepare_audio(
+            self.source, self.gain_db, self.folder,
+            cancelled=self.isInterruptionRequested)
+        self.prepared.emit(self.source, output or '')
+
+
 class MediaModel(QAbstractTableModel):
     def __init__(self):
         super().__init__()
@@ -716,7 +731,7 @@ class PlayerSurface(QWidget):
         target = self.frame_seek.step(direction, player.position(), player.duration())
         return target, self.frame_seek.frame_ms
 
-    def play_item(self, item: MediaItem):
+    def play_item(self, item: MediaItem, source_path: str | None = None):
         """Reuse ONE player/audio/sink instead of retiring and spawning decoders.
 
         This is intentionally conservative for uninterrupted OBS broadcasting:
@@ -754,7 +769,7 @@ class PlayerSurface(QWidget):
         self.current = item
         self._switch_count += 1
         self._last_switch_ms = time.monotonic() * 1000
-        player.setSource(QUrl.fromLocalFile(item.path))
+        player.setSource(QUrl.fromLocalFile(source_path or item.path))
         player.setPlaybackRate(self._playback_rate)
         if self.audio is not None:
             self.audio.setVolume(self._output_gain)
@@ -925,6 +940,11 @@ class MainWindow(QMainWindow):
         self.file_fit_modes = dict(self.settings['file_fit_modes'])
         self.file_manual_crops = dict(self.settings['file_manual_crops'])
         self.file_tags = dict(self.settings['tags'])
+        self.auto_loudness = self.settings['auto_loudness']
+        self.audio_file_gains = dict(self.settings['audio_file_gains'])
+        self._audio_cache = settings_path().parent / 'audio_cache'
+        self._audio_thread: AudioPreparationThread | None = None
+        self._audio_pending: list[MediaItem] = []
         self.hover_thumbnails = self.settings['hover_thumbnails']
         self.bookmarks = dict(self.settings['bookmarks'])
         self.collections = dict(self.settings['collections'])
@@ -1647,6 +1667,22 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.collection_filter)
         controls.addStretch(1)
         local_v.addLayout(controls)
+        audio_row = QHBoxLayout()
+        self.audio_auto_check = QCheckBox('АВТОГУЧНІСТЬ')
+        self.audio_auto_check.setChecked(self.auto_loudness)
+        self.audio_auto_check.setToolTip('Нормалізація до −16 LUFS і лімітер −1.5 dBTP: підготовка файлів заздалегідь')
+        audio_row.addWidget(self.audio_auto_check)
+        audio_row.addWidget(QLabel('Файл:'))
+        self.audio_gain = QSpinBox()
+        self.audio_gain.setRange(-20, 20)
+        self.audio_gain.setSuffix(' dB')
+        self.audio_gain.setToolTip('Індивідуальне підсилення після нормалізації. Потрібна повторна підготовка файлу.')
+        audio_row.addWidget(self.audio_gain)
+        self.audio_prepare = make_button('Підготувати звук', self.prepare_selected_audio)
+        self.audio_prepare.setToolTip('Обробити звук у фоні; відео залишиться без перекодування')
+        audio_row.addWidget(self.audio_prepare)
+        audio_row.addStretch(1)
+        local_v.addLayout(audio_row)
         self.model = MediaModel()
         self.table = QTableView()
         self.table.setModel(self.model)
@@ -1796,6 +1832,8 @@ class MainWindow(QMainWindow):
         self.sort_order.currentIndexChanged.connect(self.apply_filter)
         self.only_favorites.toggled.connect(self.apply_filter)
         self.news_autoplay.toggled.connect(self._news_autoplay_changed)
+        self.audio_auto_check.toggled.connect(self._audio_enabled_changed)
+        self.audio_gain.valueChanged.connect(self._audio_gain_changed)
         self.collection_filter.currentIndexChanged.connect(self.apply_filter)
         self.collection_filter.setVisible(self._current_library_tab == 0)
         self.table.selectionModel().currentRowChanged.connect(self.selection_changed)
@@ -1927,6 +1965,8 @@ class MainWindow(QMainWindow):
         try:
             save_settings({
                 'news_autoplay': self.news_autoplay.isChecked(),
+                'auto_loudness': self.audio_auto_check.isChecked(),
+                'audio_file_gains': self.audio_file_gains,
                 'media_sort': self.sort_order.currentData(),
                 'media_kind': self.kind.currentData(),
                 'media_favorites_only': self.only_favorites.isChecked(),
@@ -2069,6 +2109,11 @@ class MainWindow(QMainWindow):
         if not item:
             return
         self.selected = item
+        from PySide6.QtCore import QSignalBlocker
+        with QSignalBlocker(self.audio_gain):
+            self.audio_gain.setValue(self.audio_file_gains.get(normalize_path(item.path), 0))
+        self.audio_gain.setEnabled(item.kind == 'video')
+        self.audio_prepare.setEnabled(item.kind == 'video')
         self.star.setText('★ В обраному' if normalize_path(item.path) in self.favorites else '☆ В обране')
         live = display_media_name(self.preview.current.name) if self.preview.current else 'порожньо'
         self.status.setText(f'Обрано: {display_media_name(item.name)} | В ефірі: {live}. Enter / подвійний клік: показати')
@@ -2615,7 +2660,13 @@ class MainWindow(QMainWindow):
             self.preview.video_view.set_fit_mode(saved if saved != 'manual' or coordinates
                                                  else 'auto')
         self._clear_news_playlist()
-        if not self.preview.play_item(self.selected):
+        prepared = None
+        if self.auto_loudness and self.selected.kind == 'video':
+            prepared = prepared_audio_path(
+                self.selected.path,
+                self.audio_file_gains.get(normalize_path(self.selected.path), 0),
+                self._audio_cache)
+        if not self.preview.play_item(self.selected, source_path=prepared):
             self._broadcast_guard.decoder_errors += 1
             self.status.setText('Не вдалося відкрити медіафайл.')
             return
@@ -2624,6 +2675,8 @@ class MainWindow(QMainWindow):
             self._news_active_path = self.selected.path
             if self.selected.kind == 'photo':
                 self._news_photo_timer.start(self._news_photo_remaining_ms)
+        if self.auto_loudness and self.selected.kind == 'video' and not prepared:
+            self.status.setText('Оригінальний звук. Підготуйте нормалізований файл для наступного показу.')
         self._broadcast_guard.switch_count += 1
         self._last_switch_accepted_ms = time.monotonic() * 1000
         logging.warning('SWITCH_OK count=%d file=%s decoder_count=1',
@@ -2713,6 +2766,52 @@ class MainWindow(QMainWindow):
         self._news_photo_remaining_ms = 8000
         self._news_queue = []
         self._news_active_path = None
+
+    def _audio_enabled_changed(self, enabled: bool):
+        self.auto_loudness = enabled
+        self._save()
+
+    def _audio_gain_changed(self, value: int):
+        if self.selected is None or self.selected.kind != 'video':
+            return
+        self.audio_file_gains[normalize_path(self.selected.path)] = normalize_gain(value)
+        self.status.setText('Підсилення змінено. Натисніть «Підготувати звук» перед наступним показом.')
+        self._volume_save_timer.start()
+
+    def prepare_selected_audio(self):
+        item = self.selected
+        if item is None or item.kind != 'video':
+            return
+        if (self.preview.current is not None and self.preview.player is not None
+                and self.preview.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState):
+            self.status.setText('Підготовку звуку запускайте до ефіру або після зупинки плеєра.')
+            return
+        if not self.auto_loudness:
+            self.status.setText('Спочатку увімкніть АВТОГУЧНІСТЬ.')
+            return
+        gain = self.audio_file_gains.get(normalize_path(item.path), 0)
+        if prepared_audio_path(item.path, gain, self._audio_cache):
+            self.status.setText('Звук уже підготовлено. Файл буде нормалізовано під час наступного показу.')
+            return
+        if self._audio_thread is not None and self._audio_thread.isRunning():
+            self.status.setText('Підготовка іншого файлу вже виконується.')
+            return
+        self._audio_thread = AudioPreparationThread(item.path, gain, self._audio_cache)
+        self._audio_thread.prepared.connect(self._audio_prepared)
+        self._audio_thread.start()
+        self.status.setText(f'Підготовка звуку: {display_media_name(item.name)}. Відео не перекодовується.')
+
+    def _audio_prepared(self, source: str, result: str):
+        self.status.setText(
+            ('Звук нормалізовано: готово до показу · ' + Path(source).name)
+            if result else ('Звук не підготовлено: ' + Path(source).name +
+                            '. Перевірте аудіодоріжку або формат.'))
+        # Never switch the source of a running player.
+        if result:
+            try:
+                purge_cache(self._audio_cache)
+            except OSError:
+                pass
 
     def _news_autoplay_changed(self, enabled: bool):
         if not enabled:
@@ -2808,6 +2907,12 @@ class MainWindow(QMainWindow):
         self.status.setText(f'Відео перезапущено з {timestamp(position)}')
 
     def closeEvent(self, event):
+        if self._audio_thread and self._audio_thread.isRunning():
+            self._audio_thread.requestInterruption()
+            if not self._audio_thread.wait(4000):
+                self.status.setText('Завершується підготовка звуку. Повторіть закриття.')
+                event.ignore()
+                return
         self._clear_news_playlist()
         self._speed_save_timer.stop()
         self._volume_save_timer.stop()
