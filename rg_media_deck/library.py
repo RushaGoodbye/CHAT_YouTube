@@ -71,6 +71,16 @@ class MediaItem:
         return str(Path(self.path).parent)
 
 
+def perceptual_volume(percent: int | float) -> float:
+    """Convert UI loudness 0..100 into output amplitude.
+
+    QAudioOutput expects a linear amplitude, while perceived loudness is
+    approximately logarithmic. A cubic curve gives useful control below 30%.
+    """
+    value = max(0.0, min(100.0, float(percent))) / 100.0
+    return value ** 3
+
+
 def media_name_sort_key(item: MediaItem) -> tuple:
     """Sort dotted leading numeric sequences by their integer components.
 
