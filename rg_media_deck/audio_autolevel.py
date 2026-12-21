@@ -65,13 +65,17 @@ def prepare_audio(source: str, gain_db: int, cache_dir: Path,
     """
     if cancelled():
         return None
-    target = cached_audio_path(source, gain_db, cache_dir)
-    if target.exists() and target.stat().st_size > 0:
-        return str(target)
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    if ffmpeg_exe is None:
-        from imageio_ffmpeg import get_ffmpeg_exe
-        ffmpeg_exe = get_ffmpeg_exe()
+    try:
+        target = cached_audio_path(source, gain_db, cache_dir)
+        if target.exists() and target.stat().st_size > 0:
+            return str(target)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        if ffmpeg_exe is None:
+            from imageio_ffmpeg import get_ffmpeg_exe
+            ffmpeg_exe = get_ffmpeg_exe()
+    except (OSError, ValueError, RuntimeError):
+        # A NAS source can disappear between selection and preparation.
+        return None
     temp = target.with_suffix('.pending.mkv')
     args = [ffmpeg_exe, '-hide_banner', '-loglevel', 'error',
             '-nostdin', '-y', '-i', source, '-map', '0:v:0?',
