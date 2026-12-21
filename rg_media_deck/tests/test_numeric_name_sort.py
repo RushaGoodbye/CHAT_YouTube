@@ -23,6 +23,15 @@ class NumericFilenameSortTests(unittest.TestCase):
         self.assertEqual([item.name for item in sorted(files, key=media_name_sort_key, reverse=True)],
                          ['10.mp4', '2.mp4', '1.mp4'])
 
+    def test_compound_numeric_prefix_order(self):
+        files = [media(name) for name in ('1.10. final.mp4', '2. first.mp4',
+            '1.2. middle.mp4', '1.1. start.mp4', '1.3. later.mp4',
+            '1. intro.mp4', '1.2.1. detail.mp4', '3. end.mp4')]
+        self.assertEqual([x.name for x in sorted(files, key=media_name_sort_key)],
+            ['1. intro.mp4', '1.1. start.mp4', '1.2. middle.mp4',
+             '1.2.1. detail.mp4', '1.3. later.mp4', '1.10. final.mp4',
+             '2. first.mp4', '3. end.mp4'])
+
     def test_leading_whitespace_and_zero_padding(self):
         files = [media(name) for name in ('  3 item.mp4', '002 item.mp4', '1 item.mp4')]
         self.assertEqual([item.name for item in sorted(files, key=media_name_sort_key)],
