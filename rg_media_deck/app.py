@@ -45,7 +45,7 @@ from hotkey_dialog import HotkeyEditor
 from mini_keyboard_diagnostics import MiniKeyboardDiagnostics
 from maintenance import clean_thumbnail_cache, write_diagnostics, restore_latest_backup
 
-from library import media_name_sort_key, persist_first_seen, MediaItem, SPEED_PRESETS, display_media_name, filter_media, load_settings, normalize_path, save_settings, scan_media, settings_path
+from library import perceptual_volume, media_name_sort_key, persist_first_seen, MediaItem, SPEED_PRESETS, display_media_name, filter_media, load_settings, normalize_path, save_settings, scan_media, settings_path
 
 VERSION = '0.6.2'
 
@@ -503,6 +503,13 @@ class PlayerSurface(QWidget):
     def __init__(self):
         super().__init__()
         self._volume = 1.0
+        self._output_gain = 1.0
+        self._gain_start = 1.0
+        self._gain_target = 1.0
+        self._gain_started = 0.0
+        self._gain_timer = QTimer(self)
+        self._gain_timer.setInterval(30)
+        self._gain_timer.timeout.connect(self._ramp_gain)
         self._muted = False
         self._playback_rate = 1.0
         self.player: QMediaPlayer | None = None
@@ -568,7 +575,7 @@ class PlayerSurface(QWidget):
         self.player = player
         player.setVideoSink(self.video_sink)
         self.audio = QAudioOutput(self)
-        self.audio.setVolume(self._volume)
+        self.audio.setVolume(self._output_gain)
         self.audio.setMuted(self._muted)
         player.setAudioOutput(self.audio)
         player.setPlaybackRate(self._playback_rate)
@@ -637,9 +644,39 @@ class PlayerSurface(QWidget):
         self._create_player()
 
     def set_volume(self, value: float):
+        """Smooth audible volume changes without touching the decoder.
+
+        Slider values describe perceived loudness, not linear amplitude.
+        Changing the target is cheap even for fast hotkeys / slider drag.
+        """
         self._volume = max(0.0, min(1.0, float(value)))
-        if self.audio is not None:
-            self.audio.setVolume(self._volume)
+        target = perceptual_volume(self._volume * 100)
+        self._gain_target = target
+        if self.audio is None:
+            self._output_gain = target
+            self._gain_timer.stop()
+            return
+        if abs(self._output_gain - target) < 0.00001:
+            self._gain_timer.stop()
+            return
+        self._gain_start = self._output_gain
+        self._gain_started = time.monotonic()
+        self._gain_timer.start()
+
+    def _ramp_gain(self):
+        if self.audio is None:
+            self._gain_timer.stop()
+            return
+        portion = min(1.0, (time.monotonic() - self._gain_started) / 0.16)
+        # Smoothstep prevents an abrupt jump at either end of the ramp.
+        ease = portion * portion * (3 - 2 * portion)
+        new_gain = self._gain_start + (self._gain_target - self._gain_start) * ease
+        if abs(new_gain - self._output_gain) > 0.00001 or portion >= 1:
+            self._output_gain = new_gain
+            self.audio.setVolume(new_gain)
+        if portion >= 1:
+            self._output_gain = self._gain_target
+            self._gain_timer.stop()
 
     def set_muted(self, muted: bool):
         self._muted = bool(muted)
@@ -720,7 +757,7 @@ class PlayerSurface(QWidget):
         player.setSource(QUrl.fromLocalFile(item.path))
         player.setPlaybackRate(self._playback_rate)
         if self.audio is not None:
-            self.audio.setVolume(self._volume)
+            self.audio.setVolume(self._output_gain)
             self.audio.setMuted(self._muted)
         player.play()
         return True
@@ -740,6 +777,7 @@ class PlayerSurface(QWidget):
             self.audio.setMuted(self._muted)
 
     def shutdown(self):
+        self._gain_timer.stop()
         self.frame_seek.reset()
         self.current = None
         self._cancel_staged()
@@ -956,6 +994,10 @@ class MainWindow(QMainWindow):
         self._speed_save_timer.setSingleShot(True)
         self._speed_save_timer.setInterval(700)
         self._speed_save_timer.timeout.connect(self._save)
+        self._volume_save_timer = QTimer(self)
+        self._volume_save_timer.setSingleShot(True)
+        self._volume_save_timer.setInterval(800)
+        self._volume_save_timer.timeout.connect(self._save)
         self.setWindowTitle(f'RG MEDIA DECK {VERSION} | Пульт ефіру')
         self.resize(1460, 850)
         self.setMinimumSize(1050, 620)
@@ -2636,7 +2678,9 @@ class MainWindow(QMainWindow):
     def volume_changed(self, value: int):
         self.preview.set_volume(value / 100)
         self.vol_value.setText(f'{value}%')
-        self._save()
+        # The slider used to write a full JSON settings file on every move.
+        # Keep disk I/O off the live playback path.
+        self._volume_save_timer.start()
 
     def reset_speed(self):
         self.speed_selector.setCurrentIndex(SPEED_PRESETS.index(1.0))
@@ -2766,6 +2810,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         self._clear_news_playlist()
         self._speed_save_timer.stop()
+        self._volume_save_timer.stop()
         self._ui_heartbeat.stop()
         if self._ui_hang_watch is not None:
             self._ui_hang_watch.stop()
