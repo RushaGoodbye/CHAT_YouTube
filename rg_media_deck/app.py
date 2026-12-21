@@ -527,6 +527,7 @@ class PlayerSurface(QWidget):
         self._gain_timer.timeout.connect(self._ramp_gain)
         self._muted = False
         self._playback_rate = 1.0
+        self._pitch_compensation = True
         self.player: QMediaPlayer | None = None
         self.audio: QAudioOutput | None = None
         self.current: MediaItem | None = None
@@ -594,6 +595,7 @@ class PlayerSurface(QWidget):
         self.audio.setMuted(self._muted)
         player.setAudioOutput(self.audio)
         player.setPlaybackRate(self._playback_rate)
+        self._configure_pitch_compensation(player)
         self._wire_player(player)
 
     def _emit_current(self, source, signal, *args):
@@ -697,6 +699,21 @@ class PlayerSurface(QWidget):
         self._muted = bool(muted)
         if self.audio is not None:
             self.audio.setMuted(self._muted)
+
+    def _configure_pitch_compensation(self, player):
+        # Qt 6.10 supports optional pitch compensation. Some Windows
+        # installations expose no setter; never block audio in that case.
+        setter = getattr(player, 'setPitchCompensation', None)
+        if setter is not None:
+            try:
+                setter(self._pitch_compensation)
+            except (RuntimeError, TypeError, AttributeError):
+                pass
+
+    def set_pitch_compensation(self, enabled: bool):
+        self._pitch_compensation = bool(enabled)
+        if self.player is not None:
+            self._configure_pitch_compensation(self.player)
 
     def set_playback_rate(self, rate: float):
         if rate not in SPEED_PRESETS:
@@ -940,6 +957,7 @@ class MainWindow(QMainWindow):
         self.file_fit_modes = dict(self.settings['file_fit_modes'])
         self.file_manual_crops = dict(self.settings['file_manual_crops'])
         self.file_tags = dict(self.settings['tags'])
+        self._pitch_compensation = self.settings['audio_pitch_compensation']
         self.auto_loudness = self.settings['auto_loudness']
         self.audio_file_gains = dict(self.settings['audio_file_gains'])
         self._audio_cache = settings_path().parent / 'audio_cache'
@@ -1018,6 +1036,10 @@ class MainWindow(QMainWindow):
         self._speed_save_timer.setSingleShot(True)
         self._speed_save_timer.setInterval(700)
         self._speed_save_timer.timeout.connect(self._save)
+        self._speed_apply_timer = QTimer(self)
+        self._speed_apply_timer.setSingleShot(True)
+        self._speed_apply_timer.setInterval(75)
+        self._speed_apply_timer.timeout.connect(self._apply_pending_speed)
         self._volume_save_timer = QTimer(self)
         self._volume_save_timer.setSingleShot(True)
         self._volume_save_timer.setInterval(800)
@@ -1676,6 +1698,12 @@ class MainWindow(QMainWindow):
         self.audio_auto_check.setChecked(self.auto_loudness)
         self.audio_auto_check.setToolTip('Нормалізація до −16 LUFS і лімітер −1.5 dBTP: підготовка файлів заздалегідь')
         audio_row.addWidget(self.audio_auto_check)
+        self.pitch_comp_check = QCheckBox('Тон голосу')
+        self.pitch_comp_check.setChecked(self._pitch_compensation)
+        self.pitch_comp_check.setToolTip(
+            'Увімкнено: зберігається висота голосу, але потрібна додаткова обробка. '
+            'Вимкнено: менше навантаження; тембр голосу змінюється зі швидкістю.')
+        audio_row.addWidget(self.pitch_comp_check)
         audio_row.addWidget(QLabel('Файл:'))
         self.audio_gain = QSpinBox()
         self.audio_gain.setRange(-20, 20)
@@ -1736,6 +1764,7 @@ class MainWindow(QMainWindow):
         self.preview.set_volume(self.settings['volume'] / 100)
         self.preview.set_muted(self.settings['muted'])
         self.preview.set_playback_rate(self.settings['playback_rate'])
+        self.preview.set_pitch_compensation(self._pitch_compensation)
         self.preview.video_view.set_fit_mode('auto' if self.settings['auto_crop'] else 'fit')
         self.preview.video_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.preview.black.setText('Оберіть фото або відео з бібліотеки')
@@ -1837,6 +1866,7 @@ class MainWindow(QMainWindow):
         self.only_favorites.toggled.connect(self.apply_filter)
         self.news_autoplay.toggled.connect(self._news_autoplay_changed)
         self.audio_auto_check.toggled.connect(self._audio_enabled_changed)
+        self.pitch_comp_check.toggled.connect(self._pitch_comp_changed)
         self.audio_gain.valueChanged.connect(self._audio_gain_changed)
         self.collection_filter.currentIndexChanged.connect(self.apply_filter)
         self.collection_filter.setVisible(self._current_library_tab == 0)
@@ -1971,6 +2001,7 @@ class MainWindow(QMainWindow):
                 'news_autoplay': self.news_autoplay.isChecked(),
                 'auto_loudness': self.audio_auto_check.isChecked(),
                 'audio_file_gains': self.audio_file_gains,
+                'audio_pitch_compensation': self.pitch_comp_check.isChecked(),
                 'media_sort': self.sort_order.currentData(),
                 'media_kind': self.kind.currentData(),
                 'media_favorites_only': self.only_favorites.isChecked(),
@@ -2758,14 +2789,22 @@ class MainWindow(QMainWindow):
     def speed_changed(self, index: int):
         if index < 0:
             return
-        rate = self.speed_selector.itemData(index)
-        if rate is None:
+        if self.speed_selector.itemData(index) is None:
             return
-        # Apply the rate immediately; persist only after input settles.
-        # Previously _save() blocked the GUI thread with disk I/O on EVERY
-        # hotkey press, causing an avoidable hiccup during live playback.
-        self.preview.set_playback_rate(rate)
+        # One backend reconfiguration after a burst of +/- keystrokes.
+        # UI selection changes immediately; codec updates are coalesced.
+        self._speed_apply_timer.start()
         self._refresh_speed_buttons()
+        self._speed_save_timer.start()
+
+    def _apply_pending_speed(self):
+        rate = self.speed_selector.currentData()
+        if rate in SPEED_PRESETS:
+            self.preview.set_playback_rate(rate)
+
+    def _pitch_comp_changed(self, enabled: bool):
+        self._pitch_compensation = bool(enabled)
+        self.preview.set_pitch_compensation(enabled)
         self._speed_save_timer.start()
 
     def _refresh_speed_buttons(self):
@@ -2970,6 +3009,7 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
         self._clear_news_playlist()
+        self._speed_apply_timer.stop()
         self._speed_save_timer.stop()
         self._volume_save_timer.stop()
         self._ui_heartbeat.stop()
