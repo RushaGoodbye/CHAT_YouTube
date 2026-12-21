@@ -248,7 +248,7 @@ def valid_manual_crops(value) -> dict[str, list[float]]:
 
 def load_settings(path: Path | None = None) -> dict:
     p = path or settings_path()
-    defaults = {'roots': [], 'favorites': [], 'volume': 80, 'muted': False, 'playback_rate': 1.0, 'auto_crop': True, 'safe_selection': True, 'file_fit_modes': {}, 'file_manual_crops': {}, 'tags': {}, 'bookmarks': {}, 'hover_thumbnails': True, 'collections': {}, 'auto_library_updates': True, 'news_folder': '', 'news_tab_active': False, 'workspace_tab': 0, 'player_side': 'right', 'global_query': '', 'streamdeck_bindings': clean_saved_hotkeys({}), 'hotkeys_layout_version': 4, 'deck_collections': {}, 'quick_slots': [], 'play_history': [], 'news_autoplay': True, 'media_sort': 'name_asc', 'media_kind': 'all', 'media_favorites_only': False, 'media_queries': ['', ''], 'auto_loudness': True, 'audio_file_gains': {}}
+    defaults = {'roots': [], 'favorites': [], 'volume': 80, 'muted': False, 'playback_rate': 1.0, 'auto_crop': True, 'safe_selection': True, 'file_fit_modes': {}, 'file_manual_crops': {}, 'tags': {}, 'bookmarks': {}, 'hover_thumbnails': True, 'collections': {}, 'auto_library_updates': True, 'news_folder': '', 'news_tab_active': False, 'workspace_tab': 0, 'player_side': 'right', 'global_query': '', 'streamdeck_bindings': clean_saved_hotkeys({}), 'hotkeys_layout_version': 4, 'deck_collections': {}, 'quick_slots': [], 'play_history': [], 'news_autoplay': True, 'media_sort': 'name_asc', 'media_kind': 'all', 'media_favorites_only': False, 'media_queries': ['', ''], 'audio_pitch_compensation': True, 'auto_loudness': True, 'audio_file_gains': {}}
     try:
         try:
             data = json.loads(p.read_text(encoding='utf-8'))
@@ -267,6 +267,7 @@ def load_settings(path: Path | None = None) -> dict:
             volume = 80
         return {
             'news_autoplay': data.get('news_autoplay', True) is not False,
+            'audio_pitch_compensation': data.get('audio_pitch_compensation', True) is not False,
             'auto_loudness': data.get('auto_loudness', True) is not False,
             'audio_file_gains': {
                 k: v for k, v in list(data.get('audio_file_gains', {}).items())[:10000]
