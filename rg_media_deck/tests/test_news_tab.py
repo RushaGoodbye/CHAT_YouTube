@@ -100,7 +100,7 @@ class NewsTabInterfaceTests(unittest.TestCase):
 
     def test_2_tabs_and_no_broadcast_interruption_on_switch(self):
         window = self._build()
-        self.assertEqual(window.library_tabs.count(), 5)
+        self.assertEqual(window.library_tabs.count(), 2)
         self.assertEqual(window.library_tabs.tabText(0), "ФАКТАЖ")
         self.assertIn("НОВИНИ", window.library_tabs.tabText(1))
         self.assertFalse(window.news_folder_bar.isVisible())
@@ -141,6 +141,80 @@ class NewsTabInterfaceTests(unittest.TestCase):
         with patch.object(window, "_save"), patch.object(window.preview, "_cancel_staged"):
             window.library_tabs.setCurrentIndex(1)
         self.assertEqual(window.search.text(), "post.jpg")
+
+    def test_speed_change_defers_settings_write_until_after_playback(self):
+        window = self._build()
+        index = window.speed_selector.findData(1.1)
+        self.assertGreaterEqual(index, 0)
+        with patch.object(window, '_save') as write:
+            window.speed_selector.setCurrentIndex(index)
+            self.assertTrue(window._speed_apply_timer.isActive())
+            self.assertTrue(window._speed_save_timer.isActive())
+            write.assert_not_called()
+            window._speed_apply_timer.stop()
+            window._apply_pending_speed()
+            self.assertEqual(window.preview._playback_rate, 1.1)
+            write.assert_not_called()
+            window._speed_save_timer.stop()
+            window._save()
+            write.assert_called_once()
+
+    def test_rate_changing_hotkeys_coalesce_backend_updates(self):
+        window = self._build()
+        with patch.object(window.preview, 'set_playback_rate') as apply:
+            window.step_speed(1)
+            window.step_speed(1)
+            window.step_speed(1)
+            apply.assert_not_called()
+            self.assertEqual(window.speed_selector.currentData(), 1.3)
+            window._speed_apply_timer.stop()
+            window._apply_pending_speed()
+            apply.assert_called_once_with(1.3)
+
+    def test_pitch_compensation_setting_toggles_without_restart(self):
+        window = self._build()
+        with patch.object(window.preview, 'set_pitch_compensation') as setter:
+            window.pitch_comp_check.setChecked(False)
+            setter.assert_called_once_with(False)
+            self.assertFalse(window._pitch_compensation)
+
+    def test_news_photo_pause_freezes_and_resumes_remaining_time(self):
+        window = self._build()
+        window._current_library_tab = 1
+        window.news_autoplay.setChecked(True)
+        photo = MediaItem("D:/NEWS/post.jpg", "post.jpg", "photo", 100)
+        window.preview.current = photo
+        window._news_active_path = photo.path
+        window._news_photo_timer.start(6000)
+        self.assertTrue(window._news_photo_running())
+        window.pause_playback()
+        self.assertFalse(window._news_photo_timer.isActive())
+        self.assertTrue(window._news_photo_paused)
+        remainder = window._news_photo_remaining_ms
+        self.assertGreater(remainder, 0)
+        self.assertLessEqual(remainder, 6000)
+        self.assertEqual(window.preview_play.text(), '▶')
+        window.toggle_preview()
+        self.assertFalse(window._news_photo_paused)
+        self.assertTrue(window._news_photo_timer.isActive())
+        self.assertLessEqual(window._news_photo_timer.remainingTime(), remainder)
+        window.stop_playback()
+        self.assertFalse(window._news_photo_timer.isActive())
+        self.assertIsNone(window._news_active_path)
+
+    def test_news_photo_pause_hotkey_does_not_resume_when_already_paused(self):
+        window = self._build()
+        window._current_library_tab = 1
+        window.news_autoplay.setChecked(True)
+        photo = MediaItem("D:/NEWS/picture.jpg", "picture.jpg", "photo", 100)
+        window.preview.current = photo
+        window._news_active_path = photo.path
+        window._news_photo_timer.start(8000)
+        window._streamdeck_action('pause')
+        self.assertTrue(window._news_photo_paused)
+        window._streamdeck_action('pause')
+        self.assertTrue(window._news_photo_paused)
+        self.assertFalse(window._news_photo_timer.isActive())
 
     def test_folder_selection_persists_and_scans_without_changing_main_roots(self):
         window = self._build()
